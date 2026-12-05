@@ -119,3 +119,44 @@ test "Qwen4 native numeric: every prompt cut, saved state, concurrent stream and
     const retry = try f.run(left, tokens);
     try t.expectEqualSlices(u16, baseline, retry);
 }
+test "Qwen4 native numeric: a lone prompt chunk without a draw keeps the exact final logits row and full state" {
+    var f = try Fixture.open();
+    defer f.deinit();
+    const e = f.e;
+    const left = try e.lease();
+    const right = try e.lease();
+    const vocab = e.c.vocab;
+    try t.expectEqual(@as(usize, 12), f.doc.value.tokens.len);
+    var prompt: [16]u32 = undefined;
+    @memcpy(prompt[0..12], f.doc.value.tokens);
+    @memcpy(prompt[12..], &[_]u32{ 19, 1, 4, 17 });
+    const baseline = try f.run(left, &prompt);
+    try e.keep(left, prompt.len);
+    var p: cfg.Problem = .{};
+    for (1..prompt.len + 1) |cut| {
+        try left.state.reset();
+        try e.forward(&.{.{ .state = &left.state, .tokens = prompt[0..cut] }}, E.NoDraw{}, &p);
+        try e.keep(left, cut);
+        try t.expect(left.has_logits);
+        try t.expectEqualSlices(u16, baseline[(cut - 1) * vocab ..][0..vocab], @alignCast(std.mem.bytesAsSlice(u16, left.last[0 .. vocab * 2])));
+        if (cut == prompt.len) continue;
+        var snap = try @import("snapshot.zig").Snapshot(n.B).open(a, &left.state, @splat(17), std.math.maxInt(u64));
+        defer snap.close() catch unreachable;
+        try snap.capture(&left.state, @splat(17));
+        try right.state.reset();
+        try snap.restore(&right.state, @splat(17));
+        const restored = try f.run(right, prompt[cut..]);
+        try e.keep(right, prompt.len - cut);
+        try t.expectEqualSlices(u16, baseline[cut * vocab ..], restored);
+        const resumed = try f.run(left, prompt[cut..]);
+        try e.keep(left, prompt.len - cut);
+        try t.expectEqualSlices(u16, baseline[cut * vocab ..], resumed);
+    }
+    try left.state.reset();
+    try right.state.reset();
+    try e.forward(&.{ .{ .state = &left.state, .tokens = prompt[0..5] }, .{ .state = &right.state, .tokens = prompt[0..3] } }, E.NoDraw{}, &p);
+    try e.keep(left, 5);
+    try e.keep(right, 3);
+    try t.expectEqualSlices(u16, baseline[4 * vocab ..][0..vocab], @alignCast(std.mem.bytesAsSlice(u16, left.last[0 .. vocab * 2])));
+    try t.expectEqualSlices(u16, baseline[2 * vocab ..][0..vocab], @alignCast(std.mem.bytesAsSlice(u16, right.last[0 .. vocab * 2])));
+}

@@ -183,18 +183,26 @@ pub fn Engine(comptime G: type) type {
             }
             try e.scratch.rewind(0);
             try batch.begin();
-            var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .trace = e.trace };
+            const final_row = e.finalRowOnly(items, @TypeOf(after));
+            var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .trace = e.trace, .final_row = final_row };
             const logits = try graph.forward(&ops, geometry, &batch, tokens);
             off = 0;
             for (items) |item| {
                 const slot = try e.own(item.state);
-                const row = off + item.tokens.len - 1;
+                const row = if (final_row) 0 else off + item.tokens.len - 1;
                 try e.backend.copy(slot.last, 0, logits.buffer, logits.offset + row * e.c.vocab * 2, e.plan.last_logits);
                 off += item.tokens.len;
             }
             try after.encode(&e.gpu, logits, items);
             try e.gpu.submit();
             for (items) |item| (try e.own(item.state)).has_logits = true;
+        }
+        /// A lone CUDA prompt chunk without a draw reads only its slot's final logits; traces still see every head row.
+        fn finalRowOnly(e: *const Self, items: []const Segment, comptime After: type) bool {
+            if (comptime G.kind != .cuda or After != NoDraw) return false;
+            if (items.len != 1 or e.trace != null) return false;
+            if (comptime @hasField(G, "trace")) return e.gpu.trace == null;
+            return true;
         }
         pub fn keep(e: *Self, slot: *Slot, count: usize) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;

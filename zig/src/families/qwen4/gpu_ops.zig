@@ -20,6 +20,8 @@ pub fn Ops(comptime G: type) type {
         trace: ?@import("node_trace.zig").Sink(B) = null,
         trace_layer: ?usize = null,
         trace_scope: []const u8 = "",
+        /// The head projects only the last row; the engine sets this when no other logits row has a reader.
+        final_row: bool = false,
         fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
             const sink = o.trace orelse return;
             var buffer: [192]u8 = undefined;
@@ -244,7 +246,8 @@ pub fn Ops(comptime G: type) type {
             }
         }
         pub fn head(o: *Self, x: Tensor) !Tensor {
-            const y = try o.project(o.model.head, x);
+            // Each output row reads only its own input row, so the narrowed view yields the same last-row bits.
+            const y = try o.project(o.model.head, if (o.final_row) try x.row(x.rows - 1) else x);
             try o.note(null, "", "head", y);
             return y;
         }

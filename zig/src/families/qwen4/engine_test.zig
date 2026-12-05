@@ -47,6 +47,7 @@ pub const G = struct {
     pub const kind: @import("native_admission.zig").Backend = if (@hasDecl(@import("root"), "metal_prefill_widths")) .metal else .cuda;
     b: *B,
     project_rows: usize = 0,
+    head_rows: usize = 0,
     begins: usize = 0,
     submits: usize = 0,
     pub fn deinitDrained(_: *G) void {}
@@ -64,6 +65,8 @@ pub const G = struct {
         try t.expectEqual(@as(usize, @intCast(w.params.k)), x.width);
         try t.expectEqual(x.rows, y.rows);
         g.project_rows = @max(g.project_rows, x.rows);
+        // The vocabulary head is each forward's final projection.
+        g.head_rows = x.rows;
         try zero(y);
     }
     pub fn hcNorm(_: *G, _: Model.Norm, _: Tensor, _: Tensor, y: Tensor, _: f32) !void {
@@ -141,6 +144,7 @@ test "Qwen4 engine owner: whole-path budget before allocation, shared rows, exac
     try t.expect(e.scratch.peak <= e.plan.scratch);
     try t.expect(b.held <= e.plan.device);
     try t.expectEqual(@as(usize, 3), e.gpu.project_rows);
+    try t.expectEqual(@as(usize, 3), e.gpu.head_rows);
     try t.expectEqual(@as(usize, 1), e.gpu.submits);
     try e.keep(left, 1);
     try e.keep(right, 1);
@@ -157,4 +161,65 @@ test "Qwen4 engine owner: whole-path budget before allocation, shared rows, exac
     b.fail_drain = false;
     try e.close();
     try t.expectEqual(@as(usize, 0), b.held);
+}
+test "Qwen4 engine owner: only a lone CUDA prompt chunk without a draw or trace narrows the head to its final row" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    const text = @embedFile("fixtures/native-dense.json");
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, text, &p);
+    defer c.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = text });
+    try @import("reader_fixture.zig").write(tmp, mem, &c, false);
+    const path = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const E = @import("engine.zig").Engine(G);
+    var b: B = .{};
+    const e = try E.open(a, std.testing.io, path, &b, .{ .capacity = 32, .window = 16, .streams = 2, .budget = std.math.maxInt(u64) }, &p, Loader{});
+    defer e.close() catch unreachable;
+    const left = try e.lease();
+    const right = try e.lease();
+    const narrowed = G.kind == .cuda;
+    const prompt = [_]u32{ 3, 5, 8, 2, 13, 21, 7, 9, 11, 4, 6, 15, 19, 1, 4, 17 };
+    for ([_]usize{ 1, 2, 16 }) |n| {
+        try left.state.reset();
+        try e.forward(&.{.{ .state = &left.state, .tokens = prompt[0..n] }}, E.NoDraw{}, &p);
+        try t.expectEqual(@as(usize, if (narrowed) 1 else n), e.gpu.head_rows);
+        try t.expect(left.has_logits);
+        try e.keep(left, n);
+        try t.expectEqual(n, left.state.pos);
+        try t.expect(left.has_logits);
+    }
+    const Rows = struct {
+        n: usize,
+        pub fn encode(r: @This(), _: *G, x: Tensor, _: []const E.Segment) !void {
+            try t.expectEqual(r.n, x.rows);
+        }
+    };
+    try left.state.reset();
+    try e.forward(&.{.{ .state = &left.state, .tokens = prompt[0..4] }}, Rows{ .n = 4 }, &p);
+    try t.expectEqual(@as(usize, 4), e.gpu.head_rows);
+    try e.keep(left, 4);
+    try left.state.reset();
+    try e.forward(&.{ .{ .state = &left.state, .tokens = prompt[0..4] }, .{ .state = &right.state, .tokens = prompt[0..1] } }, E.NoDraw{}, &p);
+    try t.expectEqual(@as(usize, 5), e.gpu.head_rows);
+    try e.keep(left, 4);
+    try e.keep(right, 1);
+    const Heads = struct {
+        rows: usize = 0,
+        fn emit(ctx: *anyopaque, name: []const u8, _: B.Buffer, _: usize, rows: usize, _: usize, _: @import("node_trace.zig").Kind, _: usize) anyerror!void {
+            const h: *@This() = @ptrCast(@alignCast(ctx));
+            if (std.mem.eql(u8, name, "head")) h.rows = rows;
+        }
+    };
+    var heads: Heads = .{};
+    try left.state.reset();
+    e.trace = .{ .ctx = &heads, .emit = &Heads.emit };
+    defer e.trace = null;
+    try e.forward(&.{.{ .state = &left.state, .tokens = prompt[0..4] }}, E.NoDraw{}, &p);
+    try t.expectEqual(@as(usize, 4), e.gpu.head_rows);
+    try t.expectEqual(@as(usize, 4), heads.rows);
+    try e.keep(left, 4);
 }

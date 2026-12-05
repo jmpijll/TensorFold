@@ -138,7 +138,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 
 | Optimization | lfm2m | lfm3 | qwen4 | ling |
 | --- | --- | --- | --- | --- |
-| 1. Prompt tail | yes | no (no CUDA) | no (n/a) | no (no engine) |
+| 1. Prompt tail | yes | no (no CUDA) | partial C (vocabulary projection) | no (no engine) |
 | 2. Paged KV | done C[#1503] | yes | yes | yes |
 | 3. Prompt store | done C[#1503] | yes | yes | yes |
 | 4. iGPU states | yes | yes | yes | yes |
