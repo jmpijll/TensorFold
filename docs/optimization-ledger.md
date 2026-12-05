@@ -150,7 +150,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 10. FP4/FP8 decode | no (affine) | yes | yes | no (EXL3) |
 | 11. Fused proj. | yes | done¹ | done¹ | yes |
 | 12. Add + norm | done M[#822] | done X[#1696] | yes | yes |
-| 13. MoE grouped | done M[#822] | no (dense) | no (dense) | done M[#1836] |
+| 13. MoE grouped | done M[#822] | no (dense) | done C (TFP6 A8 gate/up, GB10) | done M[#1836] |
 | 14. CUDA graphs | yes | yes | yes | yes |
 | 15. MTP | no (no head) | no (no head) | no (no head) | yes |
 | 16. DFlash(2) | yes | yes | yes | yes |

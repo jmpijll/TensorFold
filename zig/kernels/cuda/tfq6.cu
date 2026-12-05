@@ -450,7 +450,18 @@ extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_moe_gu_swiglu_a8_ba
         Tfq6LaneDesc dg = tfq6_make_lane_desc(em.gate_rate_x2, lane), du = tfq6_make_lane_desc(em.up_rate_x2, lane);
         uint32_t g = lane >> 2, t = lane & 3u, t2 = t << 1;
         float ag[8] = {0,0,0,0,0,0,0,0}, au[8] = {0,0,0,0,0,0,0,0};
+        uint32_t g_tw = dg.tw(), u_tw = du.tw();
         for (uint32_t bc = 0u; bc < nbc; ++bc) {
+            // Issue the chunk's weight reads before activation staging and keep the original arithmetic order.
+            const uint32_t* gb = g_rw + static_cast<uint64_t>(bc) * (g_tw << 6);
+            const uint32_t* ub = u_rw + static_cast<uint64_t>(bc) * (u_tw << 6);
+            uint32_t gw0[8], gw1[8], uw0[8], uw1[8];
+            #pragma unroll
+            for (uint32_t st = 0u; st < 8u; ++st) {
+                tfq6_load_step_words(gb + (8u * st + warp) * g_tw, g_tw, lane, gw0[st], gw1[st]);
+                tfq6_load_step_words(ub + (8u * st + warp) * u_tw, u_tw, lane, uw0[st], uw1[st]);
+            }
+            uint16_t g_sc_h = g_sc[bc], u_sc_h = u_sc[bc];
             for (uint32_t rl = warp; rl < 16u; rl += 8u) {
                 uint32_t pk = 0u; float sc = 0.0f;
                 if (rl < tl.nb) {
@@ -463,10 +474,8 @@ extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_moe_gu_swiglu_a8_ba
                 if (lane == 0u) sm.xsc[rl] = sc;
             }
             __syncthreads();
-            const uint32_t* gb = g_rw + static_cast<uint64_t>(bc) * (dg.tw() << 6);
-            const uint32_t* ub = u_rw + static_cast<uint64_t>(bc) * (du.tw() << 6);
-            float fg = __half2float(*reinterpret_cast<const __half*>(&g_sc[bc])) * dg.unit;
-            float fu = __half2float(*reinterpret_cast<const __half*>(&u_sc[bc])) * du.unit;
+            float fg = __half2float(*reinterpret_cast<const __half*>(&g_sc_h)) * dg.unit;
+            float fu = __half2float(*reinterpret_cast<const __half*>(&u_sc_h)) * du.unit;
             int32_t dg0[4] = {0,0,0,0}, dg1[4] = {0,0,0,0}, du0[4] = {0,0,0,0}, du1[4] = {0,0,0,0};
             #pragma unroll
             for (uint32_t tk = 0u; tk < 4u; ++tk) {
@@ -476,19 +485,19 @@ extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_moe_gu_swiglu_a8_ba
                                   *reinterpret_cast<const uint32_t*>(a0p + 16u), *reinterpret_cast<const uint32_t*>(a1p + 16u) };
                 uint32_t bl[2], bh[2];
                 if (em.gate_rate_x2 <= 8u) {
-                    tfq6_decode_steps_i8_dyn<false>(gb + (8u * (2u * tk) + warp) * dg.tw(), dg, lane, bl[0], bh[0]);
-                    tfq6_decode_steps_i8_dyn<false>(gb + (8u * (2u * tk + 1u) + warp) * dg.tw(), dg, lane, bl[1], bh[1]);
+                    tfq6_decode_words_i8_dyn<false>(gw0[2u * tk], gw1[2u * tk], dg, lane, bl[0], bh[0]);
+                    tfq6_decode_words_i8_dyn<false>(gw0[2u * tk + 1u], gw1[2u * tk + 1u], dg, lane, bl[1], bh[1]);
                 } else {
-                    tfq6_decode_steps_i8_dyn<true>(gb + (8u * (2u * tk) + warp) * dg.tw(), dg, lane, bl[0], bh[0]);
-                    tfq6_decode_steps_i8_dyn<true>(gb + (8u * (2u * tk + 1u) + warp) * dg.tw(), dg, lane, bl[1], bh[1]);
+                    tfq6_decode_words_i8_dyn<true>(gw0[2u * tk], gw1[2u * tk], dg, lane, bl[0], bh[0]);
+                    tfq6_decode_words_i8_dyn<true>(gw0[2u * tk + 1u], gw1[2u * tk + 1u], dg, lane, bl[1], bh[1]);
                 }
                 tfq6_mma_s8(dg0, a, bl); tfq6_mma_s8(dg1, a, bh);
                 if (em.up_rate_x2 <= 8u) {
-                    tfq6_decode_steps_i8_dyn<false>(ub + (8u * (2u * tk) + warp) * du.tw(), du, lane, bl[0], bh[0]);
-                    tfq6_decode_steps_i8_dyn<false>(ub + (8u * (2u * tk + 1u) + warp) * du.tw(), du, lane, bl[1], bh[1]);
+                    tfq6_decode_words_i8_dyn<false>(uw0[2u * tk], uw1[2u * tk], du, lane, bl[0], bh[0]);
+                    tfq6_decode_words_i8_dyn<false>(uw0[2u * tk + 1u], uw1[2u * tk + 1u], du, lane, bl[1], bh[1]);
                 } else {
-                    tfq6_decode_steps_i8_dyn<true>(ub + (8u * (2u * tk) + warp) * du.tw(), du, lane, bl[0], bh[0]);
-                    tfq6_decode_steps_i8_dyn<true>(ub + (8u * (2u * tk + 1u) + warp) * du.tw(), du, lane, bl[1], bh[1]);
+                    tfq6_decode_words_i8_dyn<true>(uw0[2u * tk], uw1[2u * tk], du, lane, bl[0], bh[0]);
+                    tfq6_decode_words_i8_dyn<true>(uw0[2u * tk + 1u], uw1[2u * tk + 1u], du, lane, bl[1], bh[1]);
                 }
                 tfq6_mma_s8(du0, a, bl); tfq6_mma_s8(du1, a, bh);
             }
